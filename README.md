@@ -1,29 +1,38 @@
 # 停車模擬
 
-可以在瀏覽器開車、倒車入庫的 3D 停車模擬：https://adam6313.github.io/parking-sim/
+在瀏覽器開車、倒車入庫的 3D 停車模擬：https://adam6313.github.io/parking-sim/
 
-| 按鍵 | 動作 |
-|---|---|
-| ↑ ↓ | 前進、倒車 |
-| ← → | 轉方向盤 |
-| Shift | 慢慢動 |
-| C | 方向盤回正 |
-| 1 2 3 | 車內、車後、俯視 |
-| H | 顯示儀表 |
+車位、柱子和車檔的尺寸由影片推估，實際停車以現場為準。
 
-尺寸由影片推估，實際停車以現場為準。
+## 開發
 
-## 開發流程
+```bash
+npm install
+npm run dev     # 本機開發
+npm test        # 物理與示範路線的測試
+npm run build   # 輸出到 dist/
+```
 
-採 Trunk-Based：`main` 是唯一主幹，推上去就會部署。改動開短分支，一天內用 PR 合回 `main`，合完刪分支。
+## 結構
 
-## 素材來源
+```
+src/
+  main.js      啟動與主迴圈
+  game.js      流程：重來、示範、停好的判定
+  state.js     目前的情境與操作狀態
+  assets.js    載入模型與貼圖
+  sim/         車庫尺寸、車輛運動與碰撞，不含畫面
+  render/      渲染器、材質、著色器、色調，不知道場景裡有什麼
+  scene/       車庫、車子、鏡頭，以及每一格的繪製順序
+  ui/          儀表與操作
+public/assets/ 模型、貼圖、烘焙好的光照圖與影子
+tests/         用同一套物理把每條示範路線開一遍
+```
 
-非商業作品，與各車廠無關。車模都經過修改（尺寸、材質、減面、壓縮；Model Y 另外拆件並移除尾翼）。
+依賴只往一個方向走：`sim` 和 `render` 互不相干，`scene` 用它們組場景，`game` 和 `ui` 在最上層。
 
-- [2026 Tesla Model Y Performance](https://sketchfab.com/3d-models/2026-tesla-model-y-performance-8a0bc252f9da4015a02a7bd99efd4847)：BloxBloger，[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
-- [2025 Honda CR-V](https://sketchfab.com/3d-models/91c6673859444597bf006a0ef8570005)：palma123.jaat，[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
-- [2021 Toyota RAV4 Hybrid](https://sketchfab.com/3d-models/de74fe4e98004c92b1103947597d1b53)：tonielpro520，CC BY 4.0
-- [Honda Civic Type R](https://sketchfab.com/3d-models/b9604dd71c6546ec842702682019492a)：tiedtke，CC BY 4.0
-- [Tesla M3 model](https://sketchfab.com/3d-models/3a602469d7874d1397efa67182198705)：wintrez，CC BY 4.0
-- [three.js](https://threejs.org)：MIT
+## 流程
+
+Trunk-Based：`main` 是唯一主幹，合併後自動測試並部署。改動開短分支，一天內用 PR 合回 `main`。
+
+素材作者與授權見 [CREDITS.md](CREDITS.md)。
