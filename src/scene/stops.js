@@ -25,6 +25,8 @@ const group = new THREE.Group();
 scene.add(group);
 
 export function placeStops(stops) {
+  for (const { geometry } of group.children)
+    if (geometry !== labelTemplate.geometry) geometry.dispose();
   group.clear();
   group.add(...stops.flatMap((stop) => [createBlock(stop), createStopLabel(stop)]));
 }

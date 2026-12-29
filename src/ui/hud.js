@@ -43,6 +43,9 @@ export const syncDemoButton = () =>
 export const syncDoorButton = () =>
   syncToggle('#doors', state.areDoorsOpen, { on: '關車門', off: '開車門' });
 
+export const syncSoundButton = () =>
+  ($('#toggle-sound').textContent = state.isMuted ? '開聲音' : '關聲音');
+
 export function syncHud() {
   document.body.classList.toggle('hud-hidden', state.hudHidden);
   $('#toggle-hud').textContent = state.hudHidden ? '顯示儀表' : '隱藏儀表';

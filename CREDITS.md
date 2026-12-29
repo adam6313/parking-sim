@@ -10,4 +10,4 @@
 | `civic.glb` | [Honda Civic Type R](https://sketchfab.com/3d-models/b9604dd71c6546ec842702682019492a) | tiedtke | CC BY 4.0 |
 | `model-3.glb` | [Tesla M3 model](https://sketchfab.com/3d-models/3a602469d7874d1397efa67182198705) | wintrez | CC BY 4.0 |
 
-車庫模型、貼圖與光照圖為自製。引擎使用 [three.js](https://threejs.org)（MIT）。
+車庫模型、貼圖與光照圖為自製。引擎使用 [three.js](https://threejs.org)（MIT）與 [Jolt Physics](https://github.com/jrouwe/JoltPhysics.js)（MIT）。

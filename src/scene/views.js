@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { convexOverlap, rectangle } from '../sim/geometry.js';
+import { createSolid, rectangle, solidsOverlap } from '../sim/geometry.js';
 import { settings, state } from '../state.js';
 import { body } from './player-car.js';
 import { LAYER, toWorld } from '../render/renderer.js';
@@ -10,14 +10,15 @@ const DRIVER_EYES = new THREE.Vector3(1.28, 1.3, -0.37);
 const cabin = new THREE.PerspectiveCamera(64, 1, 0.04, 80);
 cabin.position.copy(DRIVER_EYES);
 cabin.rotation.order = 'YXZ';
-cabin.layers.enable(LAYER.ceiling);
+[LAYER.ceiling, LAYER.cabin, LAYER.cabinDetail].forEach((layer) => cabin.layers.enable(layer));
 body.add(cabin);
 
-const chase = new THREE.PerspectiveCamera(50, 1, 0.1, 80);
-chase.layers.enable(LAYER.ceiling);
+const CHASE_FOV = 50;
+const chase = new THREE.PerspectiveCamera(CHASE_FOV, 1, 0.1, 80);
+[LAYER.ceiling, LAYER.cabin].forEach((layer) => chase.layers.enable(layer));
 
 const top = new THREE.OrthographicCamera(-8, 8, 8, -8, 0.1, 60);
-top.layers.enable(LAYER.guides);
+[LAYER.guides, LAYER.cabin].forEach((layer) => top.layers.enable(layer));
 top.up.set(0, 0, -1);
 
 const cameras = { cabin, chase, top };
@@ -32,20 +33,63 @@ export function resizeViews() {
   }
 }
 
+const HEAD = { stiffness: 70, damping: 9, perAcceleration: 0.0065, farthest: 0.1 };
+const SHAKE = { perImpact: 0.16, fading: 1.7, most: 0.035 };
+const RUSH = { from: 2.5, full: 12, widerBy: 12 };
+
 let follow = null;
-export const resetChaseCamera = () => (follow = null);
+let head;
+let shake;
+let previousSpeed;
+export function resetChaseCamera() {
+  follow = null;
+  head = { ahead: 0, right: 0, aheadSpeed: 0, rightSpeed: 0 };
+  shake = 0;
+  previousSpeed = 0;
+}
 
 export function updateViews(dt) {
-  const { look } = state;
-  cabin.rotation.set(-0.13 - look.pitch, look.yaw - Math.PI / 2, 0);
+  const { shock } = state.vehicle;
+  const impact = Math.hypot(shock.forward, shock.left);
+  shake = Math.min(1, shake + impact * SHAKE.perImpact) * Math.exp(-SHAKE.fading * dt);
+  updateCabin(dt);
   updateChase(dt);
   updateTop();
 }
 
+const tremble = () => (Math.random() - 0.5) * 2 * SHAKE.most * shake ** 2;
+
+/** 頭會被加速、煞車、轉彎甩動 */
+function updateCabin(dt) {
+  const { look, vehicle } = state;
+  if (dt) {
+    const { speed, chassis } = vehicle;
+    const [ahead, left] = [(speed - previousSpeed) / dt, speed * chassis.rigidBody.spin];
+    previousSpeed = speed;
+    swing('ahead', -ahead, dt);
+    swing('right', left, dt);
+  }
+  cabin.position.set(DRIVER_EYES.x + head.ahead, DRIVER_EYES.y, DRIVER_EYES.z + head.right);
+  cabin.rotation.set(
+    -0.13 - look.pitch + head.ahead * -0.35 + tremble(),
+    look.yaw - Math.PI / 2 + tremble(),
+    head.right * -0.3 + tremble(),
+  );
+}
+
+function swing(axis, acceleration, dt) {
+  const { stiffness, damping, perAcceleration, farthest } = HEAD;
+  const target = clamp(acceleration * perAcceleration, -farthest, farthest);
+  const speed = `${axis}Speed`;
+  head[speed] += ((target - head[axis]) * stiffness - head[speed] * damping) * dt;
+  head[axis] = clamp(head[axis] + head[speed] * dt, -farthest, farthest);
+}
+
 function isClear(x, y, height) {
   const r = 0.16;
-  const spot = rectangle({ x0: x - r, x1: x + r, y0: y - r, y1: y + r });
-  return !state.vehicle.obstacles.some((o) => height < o.height && convexOverlap(spot, o.outline));
+  const outline = rectangle({ x0: x - r, x1: x + r, y0: y - r, y1: y + r });
+  const lens = [createSolid({ bottom: height - r, top: height + r, outline })];
+  return !state.vehicle.obstacles.some(({ solids }) => solidsOverlap(lens, solids));
 }
 
 function updateChase(dt) {
@@ -55,10 +99,10 @@ function updateChase(dt) {
     x: x + 1.45 * Math.cos(th),
     y: y + 1.45 * Math.sin(th),
     angle: th + Math.PI - orbit.yaw,
-    height: clamp(1.72 + orbit.pitch * 2.4, 0.45, 2.32),
+    height: clamp(1.55 + orbit.pitch * 2.4, 0.45, 2.32),
     radius: 2.6,
   };
-  const farthest = (innerWidth < innerHeight ? 7.4 : 5.9) * zoom;
+  const farthest = (innerWidth < innerHeight ? 7.4 : 5.3) * zoom;
   for (let r = goal.radius; r <= farthest; r += 0.12) {
     const cx = goal.x + r * Math.cos(goal.angle);
     const cy = goal.y + r * Math.sin(goal.angle);
@@ -83,6 +127,11 @@ function updateChase(dt) {
     ),
   );
   chase.lookAt(toWorld(follow.x, follow.y, 0.82));
+  chase.rotateX(tremble());
+  chase.rotateZ(tremble());
+  const rush = clamp((Math.abs(state.vehicle.speed) - RUSH.from) / (RUSH.full - RUSH.from), 0, 1);
+  chase.fov = damp(chase.fov, CHASE_FOV + RUSH.widerBy * rush, 4, dt);
+  chase.updateProjectionMatrix();
 }
 
 function updateTop() {

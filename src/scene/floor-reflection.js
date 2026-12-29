@@ -24,9 +24,12 @@ const corner = new THREE.Vector4();
 
 let renderTarget;
 
-export function resizeReflection(width, height) {
+const RESOLUTION = 0.5;
+
+export function resizeReflection(screenWidth, screenHeight) {
+  const width = Math.round(screenWidth * RESOLUTION);
   renderTarget?.dispose();
-  renderTarget = new THREE.WebGLRenderTarget(width, height, {
+  renderTarget = new THREE.WebGLRenderTarget(width, Math.round(screenHeight * RESOLUTION), {
     type: THREE.HalfFloatType,
     generateMipmaps: true,
     minFilter: THREE.LinearMipmapLinearFilter,
@@ -46,7 +49,6 @@ export function renderReflection(camera) {
   floor.visible = false;
   showDecals(false);
   renderer.setRenderTarget(renderTarget);
-  renderer.clear();
   renderer.render(scene, mirrored);
   floor.visible = true;
   showDecals(true);
