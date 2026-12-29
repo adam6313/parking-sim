@@ -18,6 +18,9 @@ export const mirrors = {
   cabin: createMirror({ position: [1.62, 1.3, 0], pitch: -0.03, fov: 11.5, size: [752, 160] }),
 };
 mirrors.rear.camera.layers.enable(LAYER.guides);
+for (const { camera } of [mirrors.left, mirrors.right, mirrors.cabin]) {
+  camera.layers.enable(LAYER.cabin);
+}
 
 const overlay = new THREE.Scene();
 const overlayCamera = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);
@@ -58,6 +61,5 @@ export function renderNextMirror({ includeCabinMirror }) {
   lastRendered = (lastRendered + 1) % visible.length;
   const { camera, target } = visible[lastRendered];
   renderer.setRenderTarget(target);
-  renderer.clear();
   renderer.render(scene, camera);
 }

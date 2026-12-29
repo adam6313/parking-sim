@@ -53,6 +53,7 @@
       <button id="doors" class="button">開車門</button>
       <button id="reset" class="button">重來</button>
       <button id="toggle-hud" class="button">顯示儀表</button>
+      <button id="toggle-sound" class="button">關聲音</button>
     </div>
 
     <dl id="dashboard" class="panel">
@@ -98,12 +99,14 @@
     </div>
     <button id="center" class="button">回正</button>
     <div id="pedals">
+      <button id="pedal-boost" class="panel">按住加速</button>
       <button id="pedal-backward" class="panel"><b>R</b>倒車</button>
       <button id="pedal-forward" class="panel"><b>D</b>前進</button>
     </div>
 
     <p id="help">
-      ↑ 前進　↓ 倒車　← → 轉方向盤　Shift 慢慢動　C 回正　1 2 3 換視角　拖曳轉頭　H 顯示儀表
+      ↑ 前進　↓ 倒車　← → 轉方向盤　Shift 加速　空白鍵 手煞車　Q 慢慢動　C 回正　R 重來　1 2 3
+      換視角　拖曳轉頭　H 顯示儀表　M 聲音
     </p>
 
     <details id="credits">
@@ -121,7 +124,7 @@
       >、Model 3：<a href="https://sketchfab.com/3d-models/3a602469d7874d1397efa67182198705"
         >wintrez</a
       >（<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>）<br />
-      車模皆經修改。非商業作品，與各車廠無關。引擎：three.js（MIT）
+      車模皆經修改。非商業作品，與各車廠無關。引擎：three.js、Jolt Physics（MIT）
     </details>
 
     <div id="message" class="panel" role="status"></div>

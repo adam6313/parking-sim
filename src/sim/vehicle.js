@@ -1,27 +1,42 @@
+import { WHEEL_RADIUS } from './chassis.js';
 import {
   CAR,
   GARAGE,
   carOutline,
-  chamferedRectangle,
   convexDistance,
-  convexOverlap,
   fromCarToGarage,
-  mirrorOutlines,
   rectangle,
+  solidsDistance,
 } from './geometry.js';
+import { createRigidBody, findContacts, press, velocityAt } from './impact.js';
+import { createLooseParts } from './loose-parts.js';
+import { createWorld } from './physics.js';
+import { buildSurroundings, createPlayer } from './surroundings.js';
 
 export const STEERING_LOCK = 360;
-export const MAX_WHEEL_ANGLE = Math.atan(CAR.wheelbase / CAR.minTurnRadius);
+const MAX_WHEEL_ANGLE = Math.atan(CAR.wheelbase / CAR.minTurnRadius);
 
-const MAX_FORWARD = 1.7;
-const MAX_REVERSE = 1.1;
-const ACCELERATION = 0.9;
-const COASTING = 2;
-const BRAKING = 3.5;
-const MAX_SUBSTEP = 0.01;
-const CLEAR_OF_CONTACT = 0.05;
-const TYRE_REACH = 0.179;
-const CAR_HEIGHT = 1.75;
+const MASS = 1980;
+const CENTRE_OF_MASS = { centreAhead: 1.4, centreHeight: 0.52 };
+const BRAKING_AT_FULL = 8;
+const PEDAL_BRAKING = 5.5;
+const REGENERATION = 1.6;
+const DRIVE_WHEN_BLOCKED = 3;
+const PEDAL_JERK = 4;
+const FULL_THROTTLE_JERK = 25;
+const BRAKE_JERK = 40;
+const CREEP_TO_LIMIT = 4;
+const AT_REST = 0.02;
+
+/** 後照鏡被碰到時，慢的會往後折，快的會斷 */
+const MIRROR_BREAKING_SPEED = 1.5;
+const MIRROR_HEIGHT = 1.12;
+const LONGEST_STEP = 1 / 280;
+const CLEAR_OF_CONTACT = { distance: 0.15, seconds: 1 };
+/** 輪胎頂住車檔時，胎體變形吸收的力（牛頓／每公尺每秒，每輪） */
+const TYRE_AGAINST_STOP = 24000;
+const TYRE_CONTACT_HEIGHT = 0.1;
+const TYRE_REACH = 0.21;
 
 const LINE_TOLERANCE = 0.05;
 const MAX_SKEW = (4 * Math.PI) / 180;
@@ -32,176 +47,254 @@ export const steeringToCurvature = (steering) =>
 export const curvatureToSteering = (curvature) =>
   (Math.atan(curvature * CAR.wheelbase) / MAX_WHEEL_ANGLE) * STEERING_LOCK;
 
-const UP = Math.PI / 2;
-export const PARKED_CARS = [
-  { id: '80', name: '80 號車', x: 4.77, y: 2.775, length: 4.85, width: 1.9, th: UP },
-  { id: '82', name: '82 號車', x: -1.19, y: 2.875, length: 4.65, width: 1.9, th: UP },
-  { id: '83', name: '83 號車', x: -3.65, y: 2.775, length: 4.85, width: 1.9, th: UP },
-  { id: '85', name: '85 號車', x: 8.15, y: 6.86, length: 4.07, width: 1.7, th: Math.PI },
-  { id: '87', name: '對面的車', x: 4.43, y: 14.3, length: 4.63, width: 1.8, th: UP },
-  { id: 'n', name: '對面的車', x: 5.1, y: -8.0, length: 4.6, width: 1.76, th: UP },
-  { id: 'a', name: '對面的車', x: 1.2, y: -8.1, length: 4.5, width: 1.8, th: UP },
-  { id: 'm', name: '對面的車', x: 9.85, y: -8.0, length: 4.67, width: 1.9, th: UP },
-];
+const frameOf = ({ chassis: { position, axes } }) => ({ position, axes });
+const IMMOVABLE = createRigidBody({ mass: Infinity, x: 0, y: 0 });
 
-function parkedCarOutline({ x, y, length, width, th }) {
-  const [w, h] = th === UP ? [width, length] : [length, width];
-  return chamferedRectangle({ x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 });
-}
-
-function buildObstacles(occupied) {
-  const cars = PARKED_CARS.filter(({ id }) => occupied[id] ?? true);
-  return [
-    { name: '大柱子', height: Infinity, outline: rectangle(GARAGE.pillar) },
-    { name: '消防箱', height: Infinity, outline: rectangle(GARAGE.hydrant) },
-    { name: '對面柱子', height: Infinity, outline: rectangle(GARAGE.rearPillar) },
-    {
-      name: '牆',
-      height: Infinity,
-      outline: rectangle({ x0: 5.75, x1: 9.2, y0: 10.45, y1: 16.9 }),
-    },
-    { name: '牆', height: Infinity, outline: rectangle({ x0: 11.2, x1: 13, y0: -12, y1: 18 }) },
-    { name: '牆', height: Infinity, outline: rectangle({ x0: -18, x1: 13, y0: 16.9, y1: 18 }) },
-    { name: '牆', height: Infinity, outline: rectangle({ x0: -18, x1: 13, y0: -12, y1: -10.9 }) },
-    { name: '邊界', height: Infinity, outline: rectangle({ x0: -18, x1: -16.6, y0: -12, y1: 18 }) },
-    ...cars.map((c) => ({ name: c.name, height: CAR_HEIGHT, outline: parkedCarOutline(c) })),
-  ];
-}
-
-function buildStops(layout, occupied) {
-  const neighbour = GARAGE.stops.now.map((s) => ({ ...s, x0: s.x0 - 2.43, x1: s.x1 - 2.43 }));
-  return [...GARAGE.stops[layout], ...(occupied[82] ? [] : neighbour)];
-}
-
-const BOTH_WAYS = 0;
-
-function tyreOutlines(pose, direction) {
-  return [0, CAR.wheelbase].flatMap((axle) =>
-    [-0.818, 0.818].map((side) => {
-      const rear = axle - (direction > 0 ? 0 : TYRE_REACH);
-      const front = axle + (direction < 0 ? 0 : TYRE_REACH);
-      return fromCarToGarage(pose, [
-        [rear, side - 0.127],
-        [front, side - 0.127],
-        [front, side + 0.127],
-        [rear, side + 0.127],
-      ]);
-    }),
-  );
-}
-
-const bodyOutlines = (pose) => [carOutline(pose), ...mirrorOutlines(pose)];
-
-export const findCollision = (pose, obstacles) => {
-  const body = bodyOutlines(pose);
-  return obstacles.find((o) => body.some((part) => convexOverlap(part, o.outline)));
-};
-
-export const touchesStop = (pose, stops, direction) =>
-  tyreOutlines(pose, direction).some((tyre) =>
-    stops.some((s) => convexOverlap(tyre, rectangle(s))),
+const tyreOutlines = (pose) =>
+  [0, CAR.wheelbase].flatMap((axle) =>
+    [-CAR.track / 2, CAR.track / 2].map((side) =>
+      fromCarToGarage(pose, [
+        [axle - TYRE_REACH, side - 0.127],
+        [axle + TYRE_REACH, side - 0.127],
+        [axle + TYRE_REACH, side + 0.127],
+        [axle - TYRE_REACH, side + 0.127],
+      ]),
+    ),
   );
 
-/** occupied：{ 80: boolean, 82: boolean }，這兩格有沒有停車 */
+/** occupied：{ 80: boolean, 82: boolean }，這兩格有沒有停車。不用時要呼叫 dispose */
 export function createVehicle({ layout, occupied, start }) {
-  const obstacles = buildObstacles(occupied);
-  const stops = buildStops(layout, occupied);
+  const world = createWorld();
+  const { building, parkedCars, stops, stopIds } = buildSurroundings(world, { layout, occupied });
+  const obstacles = [...building, ...parkedCars];
+  const player = createPlayer(world, {
+    ...{ pose: start, mass: MASS, ...CENTRE_OF_MASS },
+    ...{ wheelbase: CAR.wheelbase, track: CAR.track },
+  });
+  const { chassis } = player;
+  const cars = [player, ...parkedCars];
+  const loose = createLooseParts(world);
   let direction = 0;
-  let touching = false;
-  let freeDistance = 0;
+  /** 離上一次碰到走了多遠、多久。停在車格裡時本來就頂著車檔，不算剛碰到 */
+  const sinceTouch = {
+    hit: { distance: Infinity, seconds: Infinity },
+    stop: { distance: 0, seconds: 0 },
+  };
+  /** 目前的加速與煞車力道（公尺／秒²） */
+  const pedals = { drive: 0, brake: 0 };
 
   const vehicle = {
-    pose: { ...start },
-    obstacles,
-    stops,
+    ...{ world, chassis, parkedCars, obstacles, stops, dents: player.dents },
+    pose: chassis.pose,
     speed: 0,
+    isBraking: true,
+    /** 馬達正在給的加速度（公尺／秒²），倒車是負的 */
+    drive: 0,
     steering: 0,
     gearChanges: 0,
     hits: 0,
     travelled: 0,
     event: null,
+    /** 這一次更新裡每個接觸面的狀況，給畫面畫凹痕與刮痕。car 與 obstacle 是撞在一起的兩邊 */
+    contacts: [],
+    /** 折起來或斷掉的後照鏡：{ car, side, isBroken } */
+    lostMirrors: [],
+    /** 掉下來的零件與碎片，見 loose-parts.js */
+    looseParts: loose.parts,
+    /** 這一次更新裡車身受撞擊的速度變化，車身座標（公尺／秒） */
+    shock: { forward: 0, left: 0 },
 
-    /** throttle：1 前進、-1 倒車、0 放開；steeringRate：度／秒 */
-    step(dt, throttle, steeringRate = 0, slow = false) {
-      vehicle.steering = Math.max(
-        -STEERING_LOCK,
-        Math.min(STEERING_LOCK, vehicle.steering + steeringRate * dt),
-      );
-      vehicle.speed = nextSpeed(vehicle.speed, dt, throttle, slow);
-
-      const steps = Math.ceil((Math.abs(vehicle.speed) * dt) / MAX_SUBSTEP);
-      const curvature = steeringToCurvature(vehicle.steering);
-      for (let i = 0; i < steps; i++) {
-        const d = (vehicle.speed * dt) / steps;
-        const { x, y, th } = vehicle.pose;
-        const heading = th + (curvature * d) / 2;
-        const next = {
-          x: x + d * Math.cos(heading),
-          y: y + d * Math.sin(heading),
-          th: th + curvature * d,
-        };
-        const obstacle = findCollision(next, obstacles);
-        if (obstacle || touchesStop(next, stops, Math.sign(d))) {
-          if (!touching) {
-            if (obstacle) vehicle.hits++;
-            vehicle.event = { type: obstacle ? 'hit' : 'stop', name: obstacle?.name ?? '車檔' };
-          }
-          touching = true;
-          freeDistance = 0;
-          vehicle.speed = 0;
-          return;
-        }
-        vehicle.pose = next;
-        vehicle.travelled += Math.abs(d);
-        freeDistance += Math.abs(d);
-        if (freeDistance > CLEAR_OF_CONTACT) touching = false;
-        if (Math.sign(d) !== direction) {
-          if (direction) vehicle.gearChanges++;
-          direction = Math.sign(d);
-        }
-      }
+    /**
+     * controls：throttle 1 前進、-1 倒車、0 放開；speedLimit 開到多快為止（公尺／秒）；
+     * acceleration 最多加速多快；steering 方向盤角度（度，左正）；handBrake 0 到 1
+     */
+    step(dt, controls) {
+      const steering = controls.steering ?? vehicle.steering;
+      vehicle.steering = Math.max(-STEERING_LOCK, Math.min(STEERING_LOCK, steering));
+      const isBlocked = vehicle.contacts.length > 0;
+      vehicle.contacts = [];
+      vehicle.shock = { forward: 0, left: 0 };
+      if (!dt) return;
+      const steps = Math.ceil(dt / LONGEST_STEP);
+      for (let i = 0; i < steps; i++) advance(dt / steps, { ...controls, isBlocked });
+      vehicle.contacts.forEach(loose.shatter);
+      loose.read();
     },
 
     nearest() {
-      const body = bodyOutlines(vehicle.pose);
-      return obstacles
-        .map((o) => ({
-          name: o.name,
-          distance: Math.min(...body.map((part) => convexDistance(part, o.outline))),
-        }))
-        .reduce((a, b) => (b.distance < a.distance ? b : a));
+      let nearest = { name: null, distance: Infinity };
+      for (const { name, solids } of obstacles) {
+        const distance = solidsDistance(player.solids, solids, nearest.distance);
+        if (distance < nearest.distance) nearest = { name, distance };
+      }
+      return nearest;
     },
 
     isParked() {
       const { width, length } = GARAGE.bay;
-      const inside = carOutline(vehicle.pose).every(
+      const isInside = carOutline(vehicle.pose).every(
         ([x, y]) =>
           x > -LINE_TOLERANCE &&
           x < width + LINE_TOLERANCE &&
           y > -LINE_TOLERANCE &&
           y < length + LINE_TOLERANCE,
       );
-      const straight = Math.abs(Math.cos(vehicle.pose.th)) < Math.sin(MAX_SKEW);
-      if (Math.abs(vehicle.speed) >= 0.01 || !straight || !inside) return false;
+      const isStraight = Math.abs(Math.cos(vehicle.pose.th)) < Math.sin(MAX_SKEW);
+      if (Math.abs(vehicle.speed) >= AT_REST || !isStraight || !isInside) return false;
       const own = GARAGE.stops[layout].map(rectangle);
-      return tyreOutlines(vehicle.pose, BOTH_WAYS).some((tyre) =>
-        own.some((s) => convexDistance(tyre, s) < TYRE_TO_STOP),
+      return tyreOutlines(vehicle.pose).some((tyre) =>
+        own.some((stop) => convexDistance(tyre, stop) < TYRE_TO_STOP),
       );
     },
+
+    dispose: world.dispose,
   };
   return vehicle;
-}
 
-function nextSpeed(speed, dt, throttle, slow) {
-  if (!throttle) return Math.sign(speed) * Math.max(0, Math.abs(speed) - COASTING * dt);
-  const rollingBack = speed * throttle < 0;
-  if (rollingBack) return speed + throttle * BRAKING * dt;
-  const limit = (throttle > 0 ? MAX_FORWARD : MAX_REVERSE) * (slow ? 0.35 : 1);
-  const current = Math.abs(speed);
-  return (
-    throttle *
-    (current > limit
-      ? Math.max(limit, current - COASTING * dt)
-      : Math.min(limit, current + ACCELERATION * dt))
-  );
+  function advance(dt, controls) {
+    const { torque = 0, ...brakes } = operatePedals(controls, dt);
+    vehicle.isBraking = !torque;
+    vehicle.drive = torque / (MASS * WHEEL_RADIUS);
+    const steer = Math.atan(steeringToCurvature(vehicle.steering) * CAR.wheelbase);
+    chassis.drive({ torque, ...brakes, steer }, dt);
+    const moving = cars.filter(({ chassis: { isMoving } }) => isMoving());
+    for (const car of moving) {
+      if (car !== player) car.chassis.drive({ handBrake: 1, brake: 0.2 }, dt);
+      crash(car, moving, dt);
+    }
+    leanOnStops(dt);
+    world.advance(dt);
+    for (const car of moving) {
+      car.chassis.read();
+      car.follow();
+    }
+    updateProgress(dt, controls.throttle);
+  }
+
+  /** 踏板力道漸進：放開時動能回收，反方向踩是煞車，停住後才會換方向 */
+  function operatePedals({ throttle, speedLimit, isBlocked, handBrake = 0, ...controls }, dt) {
+    const speed = chassis.velocity.forward;
+    const isBraking = speed * throttle < 0 && Math.abs(speed) > AT_REST;
+    if (!throttle || isBraking) {
+      pedals.drive = 0;
+      const wanted = isBraking ? PEDAL_BRAKING : REGENERATION;
+      pedals.brake = Math.min(wanted, pedals.brake + BRAKE_JERK * dt);
+      return { brake: pedals.brake / BRAKING_AT_FULL, handBrake };
+    }
+    pedals.brake = 0;
+    const towardLimit = CREEP_TO_LIMIT * (speedLimit - Math.abs(speed));
+    const isAtFullThrottle = controls.acceleration > DRIVE_WHEN_BLOCKED;
+    const most = isBlocked
+      ? Math.max(DRIVE_WHEN_BLOCKED, controls.acceleration)
+      : controls.acceleration;
+    const wanted = Math.max(-REGENERATION, Math.min(most, towardLimit));
+    const maxChange = (isAtFullThrottle ? FULL_THROTTLE_JERK : PEDAL_JERK) * dt;
+    pedals.drive += Math.max(-maxChange, Math.min(maxChange, wanted - pedals.drive));
+    if (pedals.drive < 0) return { brake: -pedals.drive / BRAKING_AT_FULL, handBrake };
+    return { torque: throttle * pedals.drive * MASS * WHEEL_RADIUS, handBrake };
+  }
+
+  /** 兩台都在動的車只算一次，由排在前面的那台算 */
+  function crash(car, moving, dt) {
+    const alreadyDone = moving.slice(0, moving.indexOf(car));
+    const others = obstacles.filter((other) => other !== car && !alreadyDone.includes(other));
+    for (const contact of findContacts(car, others)) {
+      const { obstacle, own, other, point, height } = contact;
+      if (own.mirror || other.mirror) {
+        hitMirror(own.mirror ? { car, side: own.mirror } : { car: obstacle, side: other.mirror }, {
+          ...{ point, between: [car, obstacle] },
+        });
+        continue;
+      }
+      const { impulse, force, slip, closing } = press(
+        contact,
+        car.chassis.rigidBody,
+        obstacle.chassis?.rigidBody ?? IMMOVABLE,
+        dt,
+      );
+      car.chassis.push(impulse, [...point, height]);
+      obstacle.chassis?.push(
+        impulse.map((component) => -component),
+        [...point, height],
+      );
+      const isDeeper = contact.depth > contact.alreadyDented;
+      note({ ...contact, car, force, closing, isDeeper, slid: Math.abs(slip) * dt });
+      if (car === player) feel(impulse, obstacle);
+    }
+  }
+
+  function hitMirror({ car, side }, { point, between }) {
+    const [a, b] = between.map(({ chassis: c }) => velocityAt(c?.rigidBody ?? IMMOVABLE, point));
+    const isBroken = Math.hypot(a[0] - b[0], a[1] - b[1]) > MIRROR_BREAKING_SPEED;
+    car.loseMirror(side);
+    vehicle.lostMirrors.push({ car, side, isBroken });
+    if (isBroken) {
+      const [velocity] = [a, b].sort((p, q) => Math.hypot(...q) - Math.hypot(...p));
+      loose.breakMirror({ car, side, position: [...point, MIRROR_HEIGHT], velocity });
+    }
+    if (between.includes(player)) {
+      reportTouch({ type: 'hit', name: between.find((c) => c !== player).name });
+    }
+  }
+
+  function note(contact) {
+    const { car, obstacle, own, other } = contact;
+    const isSame = (c) =>
+      c.car === car &&
+      c.obstacle === obstacle &&
+      c.own.bottom === own.bottom &&
+      c.other.bottom === other.bottom;
+    const index = vehicle.contacts.findIndex(isSame);
+    const record = {
+      ...contact,
+      ...{ frame: frameOf(car), obstacleFrame: obstacle.chassis && frameOf(obstacle) },
+      slid: contact.slid + (vehicle.contacts[index]?.slid ?? 0),
+      closing: Math.max(contact.closing, vehicle.contacts[index]?.closing ?? 0),
+      isDeeper: contact.isDeeper || (vehicle.contacts[index]?.isDeeper ?? false),
+    };
+    if (index < 0) vehicle.contacts.push(record);
+    else vehicle.contacts[index] = record;
+  }
+
+  function feel([ix, iy], obstacle) {
+    const { th } = chassis.pose;
+    vehicle.shock.forward += (ix * Math.cos(th) + iy * Math.sin(th)) / MASS;
+    vehicle.shock.left += (iy * Math.cos(th) - ix * Math.sin(th)) / MASS;
+    reportTouch({ type: 'hit', name: obstacle.name });
+  }
+
+  function leanOnStops(dt) {
+    const { pose, velocity } = chassis;
+    for (const { forward, left } of chassis.wheelsOn(stopIds)) {
+      const [[x, y]] = fromCarToGarage(pose, [[forward, left]]);
+      const impulse = -TYRE_AGAINST_STOP * velocity.forward * dt;
+      const along = [impulse * Math.cos(pose.th), impulse * Math.sin(pose.th), 0];
+      chassis.push(along, [x, y, TYRE_CONTACT_HEIGHT]);
+      reportTouch({ type: 'stop', name: '車檔' });
+    }
+  }
+
+  function reportTouch({ type, name }) {
+    const { distance, seconds } = sinceTouch[type];
+    sinceTouch[type] = { distance: 0, seconds: 0 };
+    if (distance < CLEAR_OF_CONTACT.distance || seconds < CLEAR_OF_CONTACT.seconds) return;
+    if (type === 'hit') vehicle.hits++;
+    vehicle.event = { type, name, speed: chassis.velocity.forward };
+  }
+
+  function updateProgress(dt, throttle) {
+    const { forward } = chassis.velocity;
+    vehicle.pose = chassis.pose;
+    vehicle.speed = Math.abs(forward) < AT_REST && !pedals.drive ? 0 : forward;
+    const distance = Math.abs(forward) * dt;
+    vehicle.travelled += distance;
+    for (const since of Object.values(sinceTouch)) {
+      since.distance += distance;
+      since.seconds += dt;
+    }
+    if (throttle && throttle !== direction && forward * throttle > AT_REST) {
+      if (direction) vehicle.gearChanges++;
+      direction = throttle;
+    }
+  }
 }

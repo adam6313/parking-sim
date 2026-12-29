@@ -2,8 +2,9 @@ import { openDoors, reset, stopDemo, toggleDemo, toggleDoors } from '../game.js'
 import { canvas } from '../render/renderer.js';
 import { resize } from '../scene/pipeline.js';
 import { STEERING_LOCK } from '../sim/vehicle.js';
+import { startSound, toggleSound } from '../sound.js';
 import { resetView, settings, state } from '../state.js';
-import { hideResult, syncHud, syncOptions } from './hud.js';
+import { hideResult, syncHud, syncOptions, syncSoundButton } from './hud.js';
 
 const $ = (selector) => document.querySelector(selector);
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -17,7 +18,9 @@ const HELD_KEYS = {
   a: 'left',
   ArrowRight: 'right',
   d: 'right',
-  Shift: 'slow',
+  Shift: 'boost',
+  q: 'slow',
+  ' ': 'handBrake',
 };
 const PRESSED_KEYS = {
   1: () => change('view', 'cabin'),
@@ -25,6 +28,8 @@ const PRESSED_KEYS = {
   3: () => change('view', 'top'),
   c: () => (state.controls.center = true),
   h: toggleHud,
+  r: () => reset(),
+  m: switchSound,
 };
 
 export function bindControls() {
@@ -34,6 +39,8 @@ export function bindControls() {
   bindSteeringWheel();
   bindCamera();
   addEventListener('resize', resize);
+  addEventListener('keydown', startSound);
+  addEventListener('pointerdown', startSound);
   syncHud();
   syncOptions();
 }
@@ -43,6 +50,11 @@ function change(setting, value) {
   syncOptions();
   if (setting === 'view') resetView();
   else reset();
+}
+
+function switchSound() {
+  toggleSound();
+  syncSoundButton();
 }
 
 function toggleHud() {
@@ -80,6 +92,7 @@ function bindButtons() {
     '#demo': toggleDemo,
     '#doors': toggleDoors,
     '#toggle-hud': toggleHud,
+    '#toggle-sound': switchSound,
     '#center': () => (state.controls.center = true),
     '#park-again': () => change('mode', 'in'),
     '#drive-out': () => change('mode', 'out'),
@@ -118,7 +131,7 @@ function onDrag(element, { start = () => {}, move = () => {}, end = () => {} }) 
 }
 
 function bindPedals() {
-  for (const control of ['forward', 'backward']) {
+  for (const control of ['forward', 'backward', 'boost']) {
     const pedal = $(`#pedal-${control}`);
     const press = (isPressed) => {
       state.controls[control] = isPressed;

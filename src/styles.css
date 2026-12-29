@@ -215,7 +215,8 @@ body {
   position: fixed;
   right: 20px;
   bottom: calc(20px + var(--bottom));
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, auto);
   gap: 12px;
 }
 #pedals button {
@@ -227,6 +228,11 @@ body {
   font-weight: 600;
   cursor: pointer;
   touch-action: none;
+}
+#pedals #pedal-boost {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 48px;
 }
 #pedals b {
   display: block;

@@ -1,17 +1,16 @@
 import { showRoute, hideRoute } from './scene/guides.js';
+import { repairEverything, showImpacts } from './scene/impacts.js';
 import { showParkedCars } from './scene/parked-cars.js';
 import { invalidateSurroundings, setDoorAngles } from './scene/player-car.js';
 import { placeStops } from './scene/stops.js';
 import { resetChaseCamera } from './scene/views.js';
 import { DOORS, GARAGE, carOutline, doorOpening } from './sim/geometry.js';
+import { createRouteDriver, driveWithKeys } from './sim/driver.js';
 import { findRoute } from './sim/routes.js';
-import { createVehicle, curvatureToSteering } from './sim/vehicle.js';
+import { createVehicle } from './sim/vehicle.js';
 import { resetView, settings, state } from './state.js';
 import { hideResult, showMessage, showResult, syncDemoButton, syncDoorButton } from './ui/hud.js';
 
-const DEMO = { pointsPerSecond: 9, speed: 0.9, steeringRate: 520, gearChangePause: 0.9 };
-const STEERING_RATE = 300;
-const CENTERING_RATE = 420;
 const RUN_UP = 1.2;
 
 const scenario = () => ({
@@ -24,8 +23,13 @@ export function reset() {
   const { layout, mode, occupied } = scenario();
   const { x, y, th } = findRoute({ layout, mode, occupied })[0];
   const beforeRoute = { x: x - RUN_UP * Math.cos(th), y: y - RUN_UP * Math.sin(th), th };
-  const start = mode === 'in' ? beforeRoute : GARAGE.parkedPose[layout];
+  startFrom(mode === 'in' ? beforeRoute : GARAGE.parkedPose[layout]);
+  showMessage(instructionsFor({ layout, mode }), { duration: 3200 });
+}
 
+function startFrom(start) {
+  const { layout, occupied } = scenario();
+  state.vehicle?.dispose();
   state.vehicle = createVehicle({ layout, occupied, start });
   state.demo = null;
   state.isFinished = false;
@@ -33,12 +37,13 @@ export function reset() {
   resetChaseCamera();
   placeStops(state.vehicle.stops);
   showParkedCars(occupied);
+  repairEverything();
+  showImpacts(0, state.vehicle);
   hideRoute();
   invalidateSurroundings();
   closeDoors();
   hideResult();
   syncDemoButton();
-  showMessage(instructionsFor({ layout, mode }), { duration: 3200 });
 }
 
 function instructionsFor({ layout, mode }) {
@@ -73,11 +78,10 @@ export function toggleDemo() {
 }
 
 function startDemo() {
-  reset();
   const points = findRoute(scenario());
   const { x, y, th } = points[0];
-  state.vehicle.pose = { x, y, th };
-  state.demo = { points, position: 0, pause: 0.6 };
+  startFrom({ x, y, th });
+  state.demo = createRouteDriver(points);
   showRoute(points);
   syncDemoButton();
   showMessage('示範中：綠線前進，紅線倒車', { duration: 2200 });
@@ -86,7 +90,6 @@ function startDemo() {
 export function stopDemo() {
   if (!state.demo) return;
   state.demo = null;
-  state.vehicle.speed = 0;
   syncDemoButton();
 }
 
@@ -96,81 +99,31 @@ function handOver() {
 }
 
 export function tick(dt) {
-  const { controls } = state;
-  const throttle = Number(!!controls.forward) - Number(!!controls.backward);
-  const turn = Number(!!controls.left) - Number(!!controls.right);
-  if (state.demo && (throttle || turn)) handOver();
-  if (state.demo) playDemo(dt);
-  else drive(dt, throttle, turn);
-  if (settings.mode === 'in') checkParked(throttle);
-  else checkDrivenOut();
-}
-
-function drive(dt, throttle, turn) {
-  const { controls, vehicle } = state;
-  if (state.areDoorsOpen && throttle) {
+  const { controls: keys, vehicle } = state;
+  const isPlayerDriving = keys.forward || keys.backward || keys.left || keys.right;
+  if (state.demo && isPlayerDriving) handOver();
+  const controls = state.demo ? state.demo.controls(vehicle, dt) : driveWithKeys(keys, vehicle, dt);
+  if (state.areDoorsOpen && controls.throttle) {
     closeDoors();
     showMessage('先關車門', { duration: 900 });
   }
-  if (controls.center) {
-    const step = Math.min(Math.abs(vehicle.steering), CENTERING_RATE * dt);
-    vehicle.steering -= Math.sign(vehicle.steering) * step;
-    if (!vehicle.steering || turn) controls.center = false;
-  }
-  vehicle.step(dt, throttle, turn * STEERING_RATE, controls.slow);
-  if (vehicle.event) {
-    announce(vehicle.event);
-    vehicle.event = null;
-  }
+  if (keys.center && (!vehicle.steering || keys.left || keys.right)) keys.center = false;
+
+  vehicle.step(dt, controls);
+  showImpacts(dt, vehicle);
+  if (vehicle.event) announce(vehicle.event);
+  vehicle.event = null;
+  if (isLyingStill(vehicle)) showMessage('翻車了，按 R 重來', { warning: true });
+  if (settings.mode === 'in') checkParked(controls.throttle);
+  else checkDrivenOut();
 }
+
+const isLyingStill = ({ chassis }) => chassis.axes.up[2] < 0.5 && !chassis.isMoving();
 
 function announce({ type, name }) {
   if (type === 'stop') showMessage('頂到車檔了');
   else if (name === '邊界') showMessage('再過去影片沒拍到', { warning: true });
   else showMessage(`碰到${name}了`, { warning: true });
-}
-
-function playDemo(dt) {
-  const { demo, vehicle } = state;
-  const { points } = demo;
-  const last = points.length - 1;
-  const isWaiting = demo.pause > 0;
-  vehicle.speed = 0;
-  if (isWaiting) demo.pause -= dt;
-  else if (demo.position < last) advanceDemo(demo, vehicle, dt);
-
-  const upcoming = points[Math.min(last, Math.floor(demo.position) + 1)];
-  const change = curvatureToSteering(upcoming.curvature) - vehicle.steering;
-  const maxChange = DEMO.steeringRate * dt;
-  vehicle.steering += Math.max(-maxChange, Math.min(maxChange, change));
-}
-
-function advanceDemo(demo, vehicle, dt) {
-  const { points } = demo;
-  const last = points.length - 1;
-  const target = Math.min(last, demo.position + dt * DEMO.pointsPerSecond);
-  const reached = Math.floor(target);
-  const hasReachedNewPoint = reached > Math.floor(demo.position) && reached < last;
-  if (hasReachedNewPoint && points[reached + 1].direction !== points[reached].direction) {
-    demo.position = reached;
-    demo.pause = DEMO.gearChangePause;
-    vehicle.gearChanges++;
-  } else {
-    demo.position = target;
-    vehicle.speed = DEMO.speed * points[Math.min(last, reached + 1)].direction;
-  }
-  const from = points[Math.floor(demo.position)];
-  const to = points[Math.min(last, Math.floor(demo.position) + 1)];
-  vehicle.pose = interpolatePose(from, to, demo.position % 1);
-}
-
-function interpolatePose(from, to, t) {
-  const turn = to.th - from.th;
-  return {
-    x: from.x + (to.x - from.x) * t,
-    y: from.y + (to.y - from.y) * t,
-    th: from.th + Math.atan2(Math.sin(turn), Math.cos(turn)) * t,
-  };
 }
 
 function checkParked(throttle) {
@@ -181,7 +134,7 @@ function checkParked(throttle) {
     hideResult();
     return;
   }
-  const isDemoPlaying = demo && demo.position < demo.points.length - 1;
+  const isDemoPlaying = demo && !demo.isFinished();
   if (!throttle && !isDemoPlaying && vehicle.isParked()) finish();
 }
 

@@ -15,6 +15,7 @@ export const state = {
   isFinished: false,
   areDoorsOpen: false,
   hudHidden: !isTouch,
+  isMuted: false,
   controls: {},
   look: { yaw: 0, pitch: 0 },
   orbit: { yaw: 0, pitch: 0 },
